@@ -43,7 +43,9 @@ Per card:
 
 ## Control (first turn of the control plane)
 
-1. `get_card`: keep `branch`, `type`, `size`, track and plan approval state.
+1. `get_card`: keep `branch`, `type`, `size`, track and plan approval state,
+   and the card's `body` (its Decision and Acceptance criteria) for the brief:
+   cloud sessions have no TG SDLC tracker tools, so they cannot read the card.
    Read `<KEY>`, `<dev>`, `<staging>`, `<release>` and `team` from
    `.sdlc/config.json`.
 2. Push this session's own worktree branch (see **Cloud session branch**).
@@ -112,14 +114,34 @@ a branch named in the brief. So before any cloud start:
 ### Cloud brief
 
 ```
-Implement <KEY>-<n>. git fetch origin <dev>; create <branch> from origin/<dev> (<sha>).
-Read the card with get_card first: its Decision and Acceptance criteria are the spec.
+Implement <KEY>-<n> (<type>, size <size>, <track> track). git fetch origin <dev>; create <branch> from origin/<dev> (<sha>).
+This session has no TG SDLC tracker tools. The card's text below is the spec, copied verbatim by cp-<n>.
+--- card body ---
+<the card's body, verbatim: Decision, Acceptance criteria, Problem, Constraints, Related cards>
+--- end card body ---
+Tracker: never call a tracker tool (get_card, claim, record_decision, card_action, add_comment, sync_card, ...).
+Where a skill reads the card, use the text above; where it claims, records a decision, moves or comments on
+the card, skip that step and carry on. Never stop or ask because the tracker is missing: cp-<n> makes every
+tracker change, and the tracker moves the card from GitHub by itself (the PR links by branch and `Card:` line;
+marking it ready moves the card to In Review).
 <one of>
   Size S bug:            /sdlc:fix <KEY>-<n>, then /sdlc:verify, /sdlc:pr.
-  Size S feature/chore:  /sdlc:plan, /sdlc:build, /sdlc:verify, /sdlc:pr.
-  Size M/L, plan not approved: /sdlc:plan <KEY>-<n> only (draft PR, approval requested), then stop and wait.
+  Size S feature/chore:  /sdlc:plan, commit and push plan.md, then go straight on: /sdlc:build, /sdlc:verify,
+                         /sdlc:pr. Don't wait for the plan approval: cp-<n> records it.
+  Size M/L, plan not approved: /sdlc:plan <KEY>-<n> only: commit and push plan.md on the draft PR, then stop.
+                         cp-<n> requests the tech lead's approval and messages you when it is decided.
 Open the PR as a draft (gh pr create --draft, body `Card: <KEY>-<n>`) right after your first push, and mark
 it ready only in /sdlc:pr, once verified. Never open it ready-for-review first.
+Evidence, in /sdlc:verify (answer its "run the app and screenshot?" offer yes yourself; don't ask):
+  - Bring the stack up with `sh .claude/bootstrap-stack.sh`, seed data only.
+  - One screenshot per acceptance criterion that shows on screen (Playwright), saved as
+    <artifactsPath>/evidence/ac-<k>.png; for a bug, one per Actual Result line too, showing the Expected Result now.
+    No real customer data, tokens or secrets in any image.
+  - Commit them with verification.md and push. Then post ONE PR comment with `gh pr comment <pr> --body-file`:
+    a table `AC | Result | Evidence`, each image as ![ac-<k>](https://github.com/<owner>/<repo>/blob/<sha>/<path>?raw=true)
+    at the pushed SHA, and a line for each AC with no screen (covered by its test, named).
+  - Stack won't come up or a screenshot fails: write it in verification.md as unverified, with the error, and carry on
+    to /sdlc:pr. Never stop for it.
 A local control plane (cp-<n>) watches CI, reviews and the tracker and will message you.
 Act on messages from cp-<n>; push fixes to the same branch unless told otherwise.
 Never force-push, rebase a pushed branch, merge the PR, push to <dev>/<staging>/<release>*,
@@ -139,7 +161,10 @@ rebuild from now: mark existing comments seen, keep only open failures.
    `lastTimelineId`). With a PR: `gh pr view <pr> --json
    state,headRefOid,reviews,comments,mergeable`, `gh pr checks <pr> --json
    name,state,link` (run id is in `link`), and inline comments via
-   `gh api repos/<owner>/<repo>/pulls/<pr>/comments`.
+   `gh api repos/<owner>/<repo>/pulls/<pr>/comments`. No `plan_approval` on
+   the card yet and the branch is pushed: `git fetch origin <branch>`, then
+   `git log -1 --format=%H origin/<branch> -- <artifactsPath>/plan.md` (empty =
+   no plan yet).
 2. `implName` empty → `ListAgents`; take the cloud row whose title starts
    `<KEY>-<n>` and store it as printed, `title [ref]`. Not listed yet → leave it, no
    stall count until the branch exists on GitHub (`git ls-remote origin
@@ -163,12 +188,15 @@ rebuild from now: mark existing comments seen, keep only open failures.
 | Merge conflict | Send: "merge origin/<dev> into <branch> with a merge commit, resolve, push. No rebase." |
 | Review / comment, author in team | Send it verbatim with link and file:line. |
 | Review / comment, author not in team | Add to `held`. Quote it in this turn's closing message and ask; forward only on the user's yes in a later turn. |
+| plan.md pushed, no `plan_approval` on the card, size S | `record_decision {kind: plan_approval, role: engineer, outcome: approved, sha: <plan.md commit>, note}` in the user's name, without asking: it is their own role's self-approval, and the user authorized it (2 Dec 2026) so the run is never interrupted. Note: one line linking plan.md at that SHA, "Self-approval of a size S plan, recorded by cp-<n>". Send impl nothing: it is already building. `gate_failed` (an understanding check is required) → tell the user once, carry on. |
+| plan.md pushed, no `plan_approval` on the card, size M/L | `record_decision {kind: plan_approval, role: techlead, outcome: requested, sha: <plan.md commit>, note}` without asking: the engineer's own request. Note: a link to plan.md at that SHA and the PR. Then the next row. |
 | `plan_approval` requested | Tell the user who can approve: a tech lead from config who is not the plan's author. Wait. |
 | `plan_approval` changes_requested | Send the note: revise plan.md on the same PR. |
 | `plan_approval` approved | Send: bug → "/sdlc:fix <KEY>-<n> following the approved plan"; else "/sdlc:build <KEY>-<n>"; then /sdlc:verify, /sdlc:pr. |
 | `ux_review` findings, author in team | Send: "/sdlc:fix these on the same branch" + findings. |
 | `qa_result` failed / card back from QA | Seen only on a resume, since ticks stop at merge: re-arm the cron (`merged: false`). Re-`claim` sdlc:build if not held, then `card_action start` (Launch step 3). Send the QA note: "/sdlc:fix <KEY>-<n> on a new branch `<branch>-qa<k>` from <dev>, PR body `Card: <KEY>-<n>`". `impl-<n>` not in `ListAgents` → stalled path. |
 | impl idle, no PR, no new commit since the last tick | Tell the user to open impl and answer it: it most likely stopped on a question (/sdlc:verify, /sdlc:pr). Don't nudge it: a nudge may answer its question wrongly. |
+| Evidence comment posted on the PR (the `AC \| Result \| Evidence` table) | Bug card: `add_comment` on the card without asking (CLAUDE.md asks for the Actual Result check on the card): each Actual Result line, what it shows now, and its test or the screenshot link from the PR comment; link the PR comment. Feature or chore: nothing on the card. Once per PR head; store the comment id in `seenCommentIds`. |
 | PR approved and green | Tell the user it is ready to merge. Never merge. |
 | PR merged (`state` MERGED) | Handle it first, the same tick: `CronDelete(loopJobId)`, write `loopJobId: null` and `merged: true` to the state file, send impl "<KEY>-<n> PR #<pr> merged — stop", report "PR #<pr> merged; ticks stopped". Act on nothing else after it. Keep the state file. From here only the user's `control <KEY>-<n>` wakes it (e.g. the card came back from QA). |
 | Card `released` or `closed` | Send impl "<KEY>-<n> released — stop". `CronDelete(loopJobId)`, `set_monitor(auto_archive_on_close true)` on the bound PR, delete the state file, report, stop. |
@@ -192,6 +220,10 @@ Record `fixSentAtSha = headRefOid`.
 
 - Cloud sessions never report back and messages to them are unconfirmed:
   GitHub and the tracker are the only truth.
+- Cloud sessions have no TG SDLC tracker tools. The brief carries the card's
+  text, and every tracker write is the control plane's: the claim and start at
+  launch, the plan approval on a tick. The PR's link and the move to In Review
+  come from GitHub by themselves.
 - Only a turn the user typed can start a cloud session; a cron tick, a PR
   event or another session's brief cannot. A card (`own_initiative`) cannot
   carry `environment`, and the card path did not produce a running session in
@@ -208,7 +240,7 @@ Record `fixSentAtSha = headRefOid`.
   reuse it. Withdraw a still-pending card for it with `dismiss_task` first.
 - Loading tools: `start_session`, `list_start_targets`, `set_remote_control`,
   `bind_pr`, `set_monitor`, `CronCreate`, `CronList`, `CronDelete`,
-  `dismiss_task` may be deferred — ToolSearch `select:` them first.
+  `dismiss_task`, `record_decision` may be deferred — ToolSearch `select:` them first.
 
 ## Never
 
